@@ -67,6 +67,8 @@ namespace BorgDesktop
             localeComboItem item;
 
             item = comboBox1.SelectedItem as localeComboItem;
+            if (item == null)
+                return;
             if (item.itemCode != Program.localePicture)
             {
                 keyBorgDesktop = Registry.CurrentUser.CreateSubKey("Software\\BorgWorld\\Borg Desktop");
@@ -116,6 +118,8 @@ namespace BorgDesktop
             keyWindowsRun.Close();
             
             item = comboBox1.SelectedItem as localeComboItem;
+            if (item == null)
+                return;
             button3.Enabled = ((item.itemCode != Program.localePicture) || (bWindowsRunValueExists != checkBox1.Checked));
         }
 

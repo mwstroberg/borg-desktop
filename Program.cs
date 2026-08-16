@@ -72,6 +72,37 @@ namespace BorgDesktop
         [DllImport("BDMessagePopup.dll", CharSet = CharSet.Unicode, CallingConvention = CallingConvention.Cdecl)]
         private static extern void DestroyPopup();
 
+        private static readonly string logFilePath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            "BorgDesktopErrors.log");
+
+        private static void LogError(string context, Exception ex)
+        {
+            try
+            {
+                string entry = String.Format("[{0}] {1}: {2}\r\n",
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), context, ex.Message);
+                File.AppendAllText(logFilePath, entry);
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                if (notifyIcon1 != null)
+                {
+                    notifyIcon1.BalloonTipTitle = "Borg Desktop Error";
+                    notifyIcon1.BalloonTipText = context + ": " + ex.Message;
+                    notifyIcon1.BalloonTipIcon = ToolTipIcon.Error;
+                    notifyIcon1.ShowBalloonTip(10);
+                }
+            }
+            catch
+            {
+            }
+        }
+
         public enum Style : int
         {
             Tiled,
@@ -367,34 +398,40 @@ namespace BorgDesktop
 
         public static void timer1_Tick(object sender, EventArgs e)
         {
-
-            // Kill Async Execute Timer.
-            asyncExecuteTimer.Enabled = false;
-
-            // Download Desktop Picture MetaData. did it work?
-            if (GetMetaData())
+            try
             {
-                // If so, download picture. Did it work?
-                if (GetPictures())
+                // Kill Async Execute Timer.
+                asyncExecuteTimer.Enabled = false;
+
+                // Download Desktop Picture MetaData. did it work?
+                if (GetMetaData())
                 {
-                    // If so, hide message popup window if we are running on Windows 98 FE/SE.
-                    if (bWin98)
+                    // If so, download picture. Did it work?
+                    if (GetPictures())
                     {
-                        HideMessagePopup();
-                    }
+                        // If so, hide message popup window if we are running on Windows 98 FE/SE.
+                        if (bWin98)
+                        {
+                            HideMessagePopup();
+                        }
 
-                    // Set wallpaper. Did it work?
-                    if (SetWallpaper())
-                    {
+                        // Set wallpaper. Did it work?
+                        if (SetWallpaper())
+                        {
 
-                        // If so, show balloon tooltip.
-                        ShowBalloonTip();
+                            // If so, show balloon tooltip.
+                            ShowBalloonTip();
 
-                        // And clear first time flag.
-                        bNewUrl = false;
+                            // And clear first time flag.
+                            bNewUrl = false;
 
+                        }
                     }
                 }
+            }
+            catch (Exception ex)
+            {
+                LogError("Unexpected error during wallpaper update", ex);
             }
         }
 
@@ -537,11 +574,12 @@ namespace BorgDesktop
                 try
                 {
                     myProcess.StartInfo.UseShellExecute = true;
-                    myProcess.StartInfo.FileName = listLinks [ nIndex ];
+                    myProcess.StartInfo.FileName = listLinks[nIndex];
                     myProcess.Start();
                 }
-                catch
+                catch (Exception ex)
                 {
+                    LogError("Failed to open link: " + listLinks[nIndex], ex);
                 }
 
                 Thread.Sleep((nIndex == 0) ? 5000 : 1000 );
@@ -564,15 +602,16 @@ namespace BorgDesktop
             {
                 request = WebRequest.Create(urlMetaData + localePicture);
                 request.Method = "GET";
-                response = request.GetResponse();
-                stream = response.GetResponseStream();
-                reader = new StreamReader(stream);
-                contentMetaData = reader.ReadToEnd();
-                reader.Close();
-                response.Close();
+                using (response = request.GetResponse())
+                using (stream = response.GetResponseStream())
+                using (reader = new StreamReader(stream))
+                {
+                    contentMetaData = reader.ReadToEnd();
+                }
             }
-            catch
+            catch (Exception ex)
             {
+                LogError("Failed to download image metadata", ex);
                 return false;
             }
 
@@ -646,11 +685,12 @@ namespace BorgDesktop
                     path = Path.Combine(tempPathBase, "BorgWallpaper_W.jpg");
                     client.DownloadFile(urlPicture + "_1366x768.jpg", path);
                     path16 = Path.Combine(tempPathBase16, "Borg_W.jpg");
-                    File.Copy(path, path16, true);                    
+                    File.Copy(path, path16, true);
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                LogError("Failed to download widescreen image", ex);
                 return false;
             }
 
@@ -661,11 +701,12 @@ namespace BorgDesktop
                     path = Path.Combine(tempPathBase, "BorgWallpaper_R.jpg");
                     client.DownloadFile(urlPicture + "_1024x768.jpg", path);
                     path16 = Path.Combine(tempPathBase16, "Borg_R.jpg");
-                    File.Copy(path, path16, true);                   
+                    File.Copy(path, path16, true);
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                LogError("Failed to download standard image", ex);
                 return false;
             }
 
@@ -767,25 +808,30 @@ namespace BorgDesktop
 
         }
 
+        private static void SaveResized(Image src, int destWidth, int destHeight, int xSrc, int srcWidth, string path, ImageFormat format)
+        {
+            Rectangle rDest = new Rectangle(0, 0, destWidth, destHeight);
+            using (Bitmap b = new Bitmap(destWidth, destHeight))
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawImage(src, rDest, xSrc, 0, srcWidth, src.Height, GraphicsUnit.Pixel);
+                b.Save(path, format);
+            }
+        }
+
         private static bool SetWallpaper()
         {
             string tempPathBase;
             string pathSrc;
             string pathDst;
-            System.IO.Stream s;
-            System.Drawing.Image img_W;
-            System.Drawing.Image img_R;
-            System.Drawing.Image img;
-            System.Drawing.Rectangle rDest;
-            System.Drawing.Bitmap b;
-            System.Drawing.Graphics g;
-            RegistryKey key;
-//          System.IO.MemoryStream ms;
-            float srcAR;
+
+/*          float srcAR;
             float dstAR;
             float aveAR;
             float srcWidth;
             int xSrc;
+*/
             int destWidth;
             int destHeight;
 
@@ -793,237 +839,78 @@ namespace BorgDesktop
             {
                 tempPathBase = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
 
-                System.Drawing.Rectangle resolution = Screen.PrimaryScreen.Bounds;
+                Rectangle resolution = Screen.PrimaryScreen.Bounds;
                 destWidth = resolution.Size.Width;
                 destHeight = resolution.Size.Height;
 
+                Image img_W;
+                Image img_R;
+
                 pathSrc = Path.Combine(tempPathBase, "BorgWorld\\BorgWallpaper_W.jpg");
-                s = new System.Net.WebClient().OpenRead(pathSrc);
-
-                img_W = System.Drawing.Image.FromStream(s);
-
-                s.Close();
+                img_W = Image.FromFile(pathSrc);
 
                 pathSrc = Path.Combine(tempPathBase, "BorgWorld\\BorgWallpaper_R.jpg");
-                s = new System.Net.WebClient().OpenRead(pathSrc);
+                img_R = Image.FromFile(pathSrc);
 
-                img_R = System.Drawing.Image.FromStream(s);
-
-                s.Close();
-
-                img = ((((double)destWidth) / ((double)destHeight)) > 1.4) ? img_W : img_R;
-
-                pathDst = Path.Combine(tempPathBase, "BorgWorld\\BorgWallpaper.bmp");
-
-                rDest = new System.Drawing.Rectangle(0, 0, img.Width, img.Height);
-
-                b = new System.Drawing.Bitmap(img.Width, img.Height);
-                g = System.Drawing.Graphics.FromImage((System.Drawing.Image)b);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(img, rDest, 0, 0, img.Width, img.Height, System.Drawing.GraphicsUnit.Pixel);
-
-                b.Save(pathDst, System.Drawing.Imaging.ImageFormat.Bmp);
-
-                key = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop", true);
-
-                key.SetValue("WallpaperStyle", 2.ToString());
-                key.SetValue("TileWallpaper", 0.ToString());
-
-                key.Close();
-
-                SystemParametersInfo(SPI_SETDESKWALLPAPER,
-                    0,
-                    pathDst,
-                    SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE);
-
-                //ms = new System.IO.MemoryStream();
-
-                destWidth = 1600;
-                destHeight = 1200;
-
-                srcAR = ((float)img_R.Width) / ((float)img_R.Height);
-                dstAR = ((float)destWidth) / ((float)destHeight);
-                aveAR = (srcAR + dstAR * 8.0f) / 9.0f;
-                srcWidth = (float)Math.Min((double)(((float)img_R.Height) * aveAR), (double)img_R.Width);
-                xSrc = (img_R.Width - ((int)srcWidth)) / 2;
-
-                rDest = new System.Drawing.Rectangle(0, 0, destWidth, destHeight);
-
-                b = new System.Drawing.Bitmap(destWidth, destHeight);
-                g = System.Drawing.Graphics.FromImage((System.Drawing.Image)b);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(img_R, rDest, xSrc, 0, ((int)srcWidth), img_R.Height, System.Drawing.GraphicsUnit.Pixel);
-                pathDst = Path.Combine(tempPathBase, "Borg1600.jpg");
-                b.Save(pathDst, System.Drawing.Imaging.ImageFormat.Jpeg);
-
-                b = new System.Drawing.Bitmap(destWidth, destHeight);
-                g = System.Drawing.Graphics.FromImage((System.Drawing.Image)b);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(img_W, rDest, 0, 0, img_W.Width, img_W.Height, System.Drawing.GraphicsUnit.Pixel);
-                pathDst = Path.Combine(tempPathBase, "Borw1600.jpg");
-                b.Save(pathDst, System.Drawing.Imaging.ImageFormat.Jpeg);
-
-                destWidth = 1400;
-                destHeight = 1050;
-
-                srcAR = ((float)img_R.Width) / ((float)img_R.Height);
-                dstAR = ((float)destWidth) / ((float)destHeight);
-                aveAR = (srcAR + dstAR * 8.0f) / 9.0f;
-                srcWidth = (float)Math.Min((double)(((float)img_R.Height) * aveAR), (double)img_R.Width);
-                xSrc = (img_R.Width - ((int)srcWidth)) / 2;
-
-                rDest = new System.Drawing.Rectangle(0, 0, destWidth, destHeight);
-
-                b = new System.Drawing.Bitmap(destWidth, destHeight);
-                g = System.Drawing.Graphics.FromImage((System.Drawing.Image)b);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(img_R, rDest, xSrc, 0, ((int)srcWidth), img_R.Height, System.Drawing.GraphicsUnit.Pixel);
-                pathDst = Path.Combine(tempPathBase, "Borg1400.jpg");
-                b.Save(pathDst, System.Drawing.Imaging.ImageFormat.Jpeg);
-
-                b = new System.Drawing.Bitmap(destWidth, destHeight);
-                g = System.Drawing.Graphics.FromImage((System.Drawing.Image)b);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(img_W, rDest, 0, 0, img_W.Width, img_W.Height, System.Drawing.GraphicsUnit.Pixel);
-                pathDst = Path.Combine(tempPathBase, "Borw1400.jpg");
-                b.Save(pathDst, System.Drawing.Imaging.ImageFormat.Jpeg);
-
-                destWidth = 1280;
-                destHeight = 1024;
-
-                srcAR = ((float)img_R.Width) / ((float)img_R.Height);
-                dstAR = ((float)destWidth) / ((float)destHeight);
-                aveAR = (srcAR + dstAR * 8.0f) / 9.0f;
-                srcWidth = (float)Math.Min((double)(((float)img_R.Height) * aveAR), (double)img_R.Width);
-                xSrc = (img_R.Width - ((int)srcWidth)) / 2;
-
-                rDest = new System.Drawing.Rectangle(0, 0, destWidth, destHeight);
-
-                b = new System.Drawing.Bitmap(destWidth, destHeight);
-                g = System.Drawing.Graphics.FromImage((System.Drawing.Image)b);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(img_R, rDest, xSrc, 0, ((int)srcWidth), img_R.Height, System.Drawing.GraphicsUnit.Pixel);
-                pathDst = Path.Combine(tempPathBase, "Borg1280.jpg");
-                b.Save(pathDst, System.Drawing.Imaging.ImageFormat.Jpeg);
-
-                b = new System.Drawing.Bitmap(destWidth, destHeight);
-                g = System.Drawing.Graphics.FromImage((System.Drawing.Image)b);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(img_W, rDest, 0, 0, img_W.Width, img_W.Height, System.Drawing.GraphicsUnit.Pixel);
-                pathDst = Path.Combine(tempPathBase, "Borw1280.jpg");
-                b.Save(pathDst, System.Drawing.Imaging.ImageFormat.Jpeg);
-
-                destWidth = 1152;
-                destHeight = 864;
-
-                srcAR = ((float)img_R.Width) / ((float)img_R.Height);
-                dstAR = ((float)destWidth) / ((float)destHeight);
-                aveAR = (srcAR + dstAR * 8.0f) / 9.0f;
-                srcWidth = (float)Math.Min((double)(((float)img_R.Height) * aveAR), (double)img_R.Width);
-                xSrc = (img_R.Width - ((int)srcWidth)) / 2;
-
-                rDest = new System.Drawing.Rectangle(0, 0, destWidth, destHeight);
-
-                b = new System.Drawing.Bitmap(destWidth, destHeight);
-                g = System.Drawing.Graphics.FromImage((System.Drawing.Image)b);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(img_R, rDest, xSrc, 0, ((int)srcWidth), img_R.Height, System.Drawing.GraphicsUnit.Pixel);
-                pathDst = Path.Combine(tempPathBase, "Borg1152.jpg");
-                b.Save(pathDst, System.Drawing.Imaging.ImageFormat.Jpeg);
-
-                b = new System.Drawing.Bitmap(destWidth, destHeight);
-                g = System.Drawing.Graphics.FromImage((System.Drawing.Image)b);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(img_W, rDest, 0, 0, img_W.Width, img_W.Height, System.Drawing.GraphicsUnit.Pixel);
-                pathDst = Path.Combine(tempPathBase, "Borw1152.jpg");
-                b.Save(pathDst, System.Drawing.Imaging.ImageFormat.Jpeg);
-
-                destWidth = 1024;
-                destHeight = 768;
-
-                srcAR = ((float)img_R.Width) / ((float)img_R.Height);
-                dstAR = ((float)destWidth) / ((float)destHeight);
-                aveAR = (srcAR + dstAR * 8.0f) / 9.0f;
-                srcWidth = (float)Math.Min((double)(((float)img_R.Height) * aveAR), (double)img_R.Width);
-                xSrc = (img_R.Width - ((int)srcWidth)) / 2;
-
-                rDest = new System.Drawing.Rectangle(0, 0, destWidth, destHeight);
-
-                b = new System.Drawing.Bitmap(destWidth, destHeight);
-                g = System.Drawing.Graphics.FromImage((System.Drawing.Image)b);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(img_R, rDest, xSrc, 0, ((int)srcWidth), img_R.Height, System.Drawing.GraphicsUnit.Pixel);
-                pathDst = Path.Combine(tempPathBase, "Borg1024.jpg");
-                b.Save(pathDst, System.Drawing.Imaging.ImageFormat.Jpeg);
-
-                b = new System.Drawing.Bitmap(destWidth, destHeight);
-                g = System.Drawing.Graphics.FromImage((System.Drawing.Image)b);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(img_W, rDest, 0, 0, img_W.Width, img_W.Height, System.Drawing.GraphicsUnit.Pixel);
-                pathDst = Path.Combine(tempPathBase, "Borw1024.jpg");
-                b.Save(pathDst, System.Drawing.Imaging.ImageFormat.Jpeg);
-
-                destWidth = 800;
-                destHeight = 600;
-
-                srcAR = ((float)img_R.Width) / ((float)img_R.Height);
-                dstAR = ((float)destWidth) / ((float)destHeight);
-                aveAR = (srcAR + dstAR * 8.0f) / 9.0f;
-                srcWidth = (float)Math.Min((double)(((float)img_R.Height) * aveAR), (double)img_R.Width);
-                xSrc = (img_R.Width - ((int)srcWidth)) / 2;
-
-                rDest = new System.Drawing.Rectangle(0, 0, destWidth, destHeight);
-
-                b = new System.Drawing.Bitmap(destWidth, destHeight);
-                g = System.Drawing.Graphics.FromImage((System.Drawing.Image)b);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(img_R, rDest, xSrc, 0, ((int)srcWidth), img_R.Height, System.Drawing.GraphicsUnit.Pixel);
-                pathDst = Path.Combine(tempPathBase, "Borg0800.jpg");
-                b.Save(pathDst, System.Drawing.Imaging.ImageFormat.Jpeg);
-
-                b = new System.Drawing.Bitmap(destWidth, destHeight);
-                g = System.Drawing.Graphics.FromImage((System.Drawing.Image)b);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(img_W, rDest, 0, 0, img_W.Width, img_W.Height, System.Drawing.GraphicsUnit.Pixel);
-                pathDst = Path.Combine(tempPathBase, "Borw0800.jpg");
-                b.Save(pathDst, System.Drawing.Imaging.ImageFormat.Jpeg);
-
-                destWidth = 640;
-                destHeight = 480;
-
-                srcAR = ((float)img_R.Width) / ((float)img_R.Height);
-                dstAR = ((float)destWidth) / ((float)destHeight);
-                aveAR = (srcAR + dstAR * 8.0f) / 9.0f;
-                srcWidth = (float)Math.Min((double)(((float)img_R.Height) * aveAR), (double)img_R.Width);
-                xSrc = (img_R.Width - ((int)srcWidth)) / 2;
-
-                rDest = new System.Drawing.Rectangle(0, 0, destWidth, destHeight);
-
-                b = new System.Drawing.Bitmap(destWidth, destHeight);
-                g = System.Drawing.Graphics.FromImage((System.Drawing.Image)b);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(img_R, rDest, xSrc, 0, ((int)srcWidth), img_R.Height, System.Drawing.GraphicsUnit.Pixel);
-                pathDst = Path.Combine(tempPathBase, "Borg0640.jpg");
-                b.Save(pathDst, System.Drawing.Imaging.ImageFormat.Jpeg);
-
-                b = new System.Drawing.Bitmap(destWidth, destHeight);
-                g = System.Drawing.Graphics.FromImage((System.Drawing.Image)b);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(img_W, rDest, 0, 0, img_W.Width, img_W.Height, System.Drawing.GraphicsUnit.Pixel);
-                pathDst = Path.Combine(tempPathBase, "Borw0640.jpg");
-                b.Save(pathDst, System.Drawing.Imaging.ImageFormat.Jpeg);
-
-                pathDst = Path.Combine(tempPathBase, "BorgDesk.txt");
-                using (StreamWriter writer = new StreamWriter(pathDst, false, Encoding.GetEncoding("iso-8859-1")))
+                using (img_W)
+                using (img_R)
                 {
-                    writer.WriteLine(descriptionPicture);
-                    writer.Close();
-                }
-                
+                    Image img = ((((double)destWidth) / ((double)destHeight)) > 1.4) ? img_W : img_R;
 
+                    pathDst = Path.Combine(tempPathBase, "BorgWorld\\BorgWallpaper.bmp");
+
+                    SaveResized(img, destWidth, destHeight, 0, img.Width, pathDst, ImageFormat.Bmp);
+
+                    using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop", true))
+                    {
+                        key.SetValue("WallpaperStyle", 2.ToString());
+                        key.SetValue("TileWallpaper", 0.ToString());
+                    }
+
+                    SystemParametersInfo(SPI_SETDESKWALLPAPER,
+                        0,
+                        pathDst,
+                        SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE);
+/*
+                    int[][] sizes = new int[][] {
+                        new int[] { 1600, 1200 },
+                        new int[] { 1400, 1050 },
+                        new int[] { 1280, 1024 },
+                        new int[] { 1152, 864 },
+                        new int[] { 1024, 768 },
+                        new int[] { 800, 600 },
+                        new int[] { 640, 480 }
+                    };
+
+                    foreach (int[] size in sizes)
+                    {
+                        destWidth = size[0];
+                        destHeight = size[1];
+
+                        srcAR = ((float)img_R.Width) / ((float)img_R.Height);
+                        dstAR = ((float)destWidth) / ((float)destHeight);
+                        aveAR = (srcAR + dstAR * 8.0f) / 9.0f;
+                        srcWidth = (float)Math.Min((double)(((float)img_R.Height) * aveAR), (double)img_R.Width);
+                        xSrc = (img_R.Width - ((int)srcWidth)) / 2;
+
+                        pathDst = Path.Combine(tempPathBase, String.Format("Borg{0:D4}.jpg", destWidth));
+                        SaveResized(img_R, destWidth, destHeight, xSrc, (int)srcWidth, pathDst, ImageFormat.Jpeg);
+
+                        pathDst = Path.Combine(tempPathBase, String.Format("Borw{0:D4}.jpg", destWidth));
+                        SaveResized(img_W, destWidth, destHeight, 0, img_W.Width, pathDst, ImageFormat.Jpeg);
+                    }
+
+ */
+                    pathDst = Path.Combine(tempPathBase, "BorgDesk.txt");
+                    using (StreamWriter writer = new StreamWriter(pathDst, false, Encoding.GetEncoding("iso-8859-1")))
+                    {
+                        writer.WriteLine(descriptionPicture);
+                    }
+                }
             }
-            catch
+            catch (Exception ex)
             {
+                LogError("Failed to set wallpaper", ex);
                 return false;
             }
 
